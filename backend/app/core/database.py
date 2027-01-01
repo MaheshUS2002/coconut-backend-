@@ -1,12 +1,20 @@
 """MySQL database connection management and schema initialization."""
 
 from contextlib import contextmanager
+import os
 from typing import Iterator
 
 import pymysql
 from pymysql.cursors import DictCursor
 
 from app.core.config import settings
+
+CA = os.getenv("MYSQL_SSL_CA")
+SSL_ARGS = (
+    {"ssl_ca": CA, "ssl_verify_cert": True, "ssl_verify_identity": True}
+    if CA
+    else {}
+)
 
 
 def get_connection() -> pymysql.connections.Connection:
@@ -20,6 +28,7 @@ def get_connection() -> pymysql.connections.Connection:
         cursorclass=DictCursor,
         autocommit=True,
         charset="utf8mb4",
+        **SSL_ARGS,
     )
 
 
@@ -43,6 +52,7 @@ def initialize_database() -> None:
         password=settings.MYSQL_PASSWORD,
         autocommit=True,
         charset="utf8mb4",
+        **SSL_ARGS,
     )
     try:
         with server_connection.cursor() as cursor:
