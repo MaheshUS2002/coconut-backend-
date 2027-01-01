@@ -12,7 +12,18 @@ from app.main import create_app
 
 @pytest.fixture
 def client():
-    with patch("app.main.initialize_database"):
+    with (
+        patch("app.main.initialize_database"),
+        patch("app.repositories.user_repository.RevokedTokenRepository.is_revoked", return_value=False),
+        patch(
+            "app.repositories.user_repository.LabourRepository.get_by_id",
+            return_value={"id": 2, "is_active": 1},
+        ),
+        patch(
+            "app.services.responsibility_service.ResponsibilityService.get_allowed_screens_for_user",
+            return_value=["dashboard", "profile", "my_work", "attendance", "salary", "advances", "assistant"],
+        ),
+    ):
         app = create_app()
         with TestClient(app) as test_client:
             yield test_client
@@ -46,10 +57,44 @@ def labour_headers() -> dict[str, str]:
 # 1. Registration, Login & Password Management
 # ---------------------------------------------------------------------------
 
-def test_admin_and_labour_registration_and_login(client: TestClient) -> None:
+def test_admin_and_labour_registration_and_login(
+    client: TestClient,
+    admin_headers: dict[str, str],
+    labour_headers: dict[str, str],
+) -> None:
+    from app.core.config import settings
+
+    # Admin credentials must not be hardcoded in source; verify settings attributes exist
+    assert hasattr(settings, "ADMIN_EMAIL")
+    assert hasattr(settings, "ADMIN_PASSWORD")
+
+    unauth_res = client.post(
+        "/api/admin/register",
+        json={
+            "name": "Rogue Admin",
+            "email": "rogue@plantation.com",
+            "phone": "9999999999",
+            "password": "AdminPassword123",
+        },
+    )
+    assert unauth_res.status_code == 401
+
+    labour_reg_res = client.post(
+        "/api/admin/register",
+        headers=labour_headers,
+        json={
+            "name": "Rogue Admin",
+            "email": "rogue@plantation.com",
+            "phone": "9999999999",
+            "password": "AdminPassword123",
+        },
+    )
+    assert labour_reg_res.status_code == 403
+
     with patch("app.services.auth_service.AdminRepository.create") as mock_create:
         res = client.post(
             "/api/admin/register",
+            headers=admin_headers,
             json={
                 "name": "Chief Admin",
                 "email": "admin@plantation.com",
@@ -80,10 +125,10 @@ def test_admin_and_labour_registration_and_login(client: TestClient) -> None:
         )
         assert res.status_code == 200
         data = res.json()
-        assert data["role"] == "labour"
+        assert data["role"] == "user"
         assert data["email"] == "raju@plantation.com"
 
-    # Unified login auto-detecting labour by phone
+    # Unified login auto-detecting user by phone
     with (
         patch("app.services.auth_service.LabourRepository.get_by_phone", return_value=fake_labour),
         patch("app.services.responsibility_service.ResponsibilityRepository.get_by_email", return_value=None),
@@ -93,7 +138,7 @@ def test_admin_and_labour_registration_and_login(client: TestClient) -> None:
             json={"identifier": "8888888888", "password": "LabourPass123"},
         )
         assert res.status_code == 200
-        assert res.json()["role"] == "labour"
+        assert res.json()["role"] == "user"
 
 
 def test_change_password_flow(client: TestClient, admin_headers: dict[str, str]) -> None:
@@ -162,13 +207,14 @@ def test_admin_labour_crud_and_mail(client: TestClient, admin_headers: dict[str,
                 "name": "Raju",
                 "email": "raju@plantation.com",
                 "phone": "8888888888",
-                "password_plain": "LabourPass123",
+                "is_verified": 1,
+                "is_active": 1,
             }
         ],
     ):
         res = client.get("/api/admin/labours", headers=admin_headers)
         assert res.status_code == 200
-        assert res.json()[0]["password"] == "LabourPass123"
+        assert "password" not in res.json()[0]
 
     with patch("app.services.labour_service.LabourRepository.update_by_admin", return_value=1):
         res = client.put(

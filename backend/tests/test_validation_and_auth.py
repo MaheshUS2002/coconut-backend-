@@ -24,7 +24,18 @@ from app.schemas.vehicle import VehicleRequest
 @pytest.fixture
 def client():
     """Create a FastAPI TestClient with database startup mocked for unit tests."""
-    with patch("app.main.initialize_database"):
+    with (
+        patch("app.main.initialize_database"),
+        patch("app.repositories.user_repository.RevokedTokenRepository.is_revoked", return_value=False),
+        patch(
+            "app.repositories.user_repository.LabourRepository.get_by_id",
+            return_value={"id": 1, "is_active": 1},
+        ),
+        patch(
+            "app.services.responsibility_service.ResponsibilityService.get_allowed_screens_for_user",
+            return_value=["dashboard", "assistant", "profile"],
+        ),
+    ):
         app = create_app()
         with TestClient(app) as test_client:
             yield test_client
@@ -145,7 +156,7 @@ def test_rbac_protection_on_admin_and_labour_routes(client: TestClient) -> None:
     # Labour token on admin route -> 403
     labour_token = create_access_token(
         subject=1,
-        role="labour",
+        role="user",
         email="labour@example.com",
         name="Labour One",
         phone="9876543210",
@@ -156,12 +167,16 @@ def test_rbac_protection_on_admin_and_labour_routes(client: TestClient) -> None:
     )
     assert response.status_code == 403
 
-    # Labour trying to read another labour's profile -> 403
-    other_profile = client.get(
-        "/api/labour/profile?email=someoneelse@example.com",
-        headers={"Authorization": f"Bearer {labour_token}"},
-    )
-    assert other_profile.status_code == 403
+    # User trying to read another user's profile -> 403
+    with (
+        patch("app.repositories.user_repository.RevokedTokenRepository.is_revoked", return_value=False),
+        patch("app.repositories.user_repository.LabourRepository.get_by_id", return_value={"id": 1, "is_active": 1}),
+    ):
+        other_profile = client.get(
+            "/api/labour/profile?email=someoneelse@example.com",
+            headers={"Authorization": f"Bearer {labour_token}"},
+        )
+        assert other_profile.status_code == 403
 
 
 def test_unified_login_and_auth_me(client: TestClient) -> None:

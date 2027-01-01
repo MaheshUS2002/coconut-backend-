@@ -1,4 +1,4 @@
-"""Security utilities: password hashing, JWT tokens, and role-based access control."""
+"""Security utilities: bcrypt password hashing, JWT tokens, RBAC, and logout revocation."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -6,6 +6,7 @@ import hashlib
 import secrets
 from typing import Any, Callable
 
+import bcrypt
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
@@ -26,23 +27,32 @@ class AuthenticatedUser:
     name: str
     role: str
     phone: str | None = None
+    jti: str | None = None
 
 
-def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
-    """Hash a password with PBKDF2-HMAC-SHA256 using 200,000 iterations."""
-    password_salt = salt or secrets.token_hex(16)
-    password_hash = hashlib.pbkdf2_hmac(
+def hash_password(password: str, _salt: str | None = None) -> tuple[str, str]:
+    """Hash a password with bcrypt. Returns (bcrypt_hash, '')."""
+    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
+    return hashed, ""
+
+
+def verify_password(plain_password: str, expected_hash: str, salt: str = "") -> bool:
+    """Verify a plaintext password against bcrypt (or legacy PBKDF2 hash)."""
+    if expected_hash.startswith("$2"):
+        try:
+            return bcrypt.checkpw(
+                plain_password.encode("utf-8"),
+                expected_hash.encode("utf-8"),
+            )
+        except ValueError:
+            return False
+    # Legacy PBKDF2 fallback for migration compatibility
+    computed_hash = hashlib.pbkdf2_hmac(
         "sha256",
-        password.encode("utf-8"),
-        password_salt.encode("utf-8"),
+        plain_password.encode("utf-8"),
+        salt.encode("utf-8"),
         200_000,
     ).hex()
-    return password_hash, password_salt
-
-
-def verify_password(plain_password: str, expected_hash: str, salt: str) -> bool:
-    """Verify a plaintext password against a stored PBKDF2 hash and salt."""
-    computed_hash, _ = hash_password(plain_password, salt)
     return secrets.compare_digest(computed_hash, expected_hash)
 
 
@@ -65,7 +75,7 @@ def create_access_token(
     phone: str | None = None,
     expires_delta: timedelta | None = None,
 ) -> str:
-    """Create a signed JWT access token."""
+    """Create a signed JWT access token with unique jti."""
     now = datetime.now(timezone.utc)
     expire = now + (
         expires_delta
@@ -78,6 +88,7 @@ def create_access_token(
         "email": email,
         "name": name,
         "phone": phone,
+        "jti": secrets.token_hex(16),
         "iat": int(now.timestamp()),
         "exp": int(expire.timestamp()),
     }
@@ -113,8 +124,19 @@ def get_current_user(
         name = str(payload["name"])
         role = str(payload["role"])
         phone = payload.get("phone")
+        jti = payload.get("jti")
     except (KeyError, TypeError, ValueError) as exc:
         raise UnauthorizedError("Malformed authentication token") from exc
+
+    from app.repositories.user_repository import LabourRepository, RevokedTokenRepository
+
+    if jti and RevokedTokenRepository.is_revoked(str(jti)):
+        raise UnauthorizedError("Session has been logged out. Please sign in again.")
+
+    if role in ("labour", "user"):
+        record = LabourRepository.get_by_id(user_id)
+        if record is not None and not bool(record.get("is_active", 1)):
+            raise ForbiddenError("Your account has been deactivated by the administrator.")
 
     return AuthenticatedUser(
         id=user_id,
@@ -122,6 +144,7 @@ def get_current_user(
         name=name,
         role=role,
         phone=phone,
+        jti=str(jti) if jti else None,
     )
 
 
@@ -140,6 +163,28 @@ def require_roles(*allowed_roles: str) -> Callable[[AuthenticatedUser], Authenti
     return _role_checker
 
 
+def require_screen(screen_key: str) -> Callable[[AuthenticatedUser], AuthenticatedUser]:
+    """Dependency factory enforcing that a user has permission for a given screen."""
+
+    def _screen_checker(
+        current_user: AuthenticatedUser = Depends(get_current_user),
+    ) -> AuthenticatedUser:
+        if current_user.role == "admin":
+            return current_user
+        from app.services.responsibility_service import ResponsibilityService
+
+        allowed = ResponsibilityService.get_allowed_screens_for_user(
+            current_user.role, current_user.email
+        )
+        if screen_key not in allowed:
+            raise ForbiddenError(
+                f"Access denied. Screen '{screen_key}' is disabled for your account."
+            )
+        return current_user
+
+    return _screen_checker
+
+
 require_admin = require_roles("admin")
-require_labour = require_roles("labour")
-require_any_user = require_roles("admin", "labour")
+require_labour = require_roles("labour", "user")
+require_any_user = require_roles("admin", "labour", "user")

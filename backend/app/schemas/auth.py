@@ -1,5 +1,6 @@
-"""Authentication, role-based login, and forgot-password Pydantic schemas."""
+"""Authentication, OTP registration, role-based login, and forgot-password schemas."""
 
+import re
 from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -11,15 +12,24 @@ from app.schemas.common import (
 )
 
 
-RoleLiteral = Literal["admin", "labour"]
+RoleLiteral = Literal["admin", "user", "labour"]
+OtpPurposeLiteral = Literal["register", "reset"]
+
+
+def validate_strong_password(value: str) -> str:
+    """Require >=8 chars with at least one letter and one number."""
+    validate_password_strength(value)
+    if not re.search(r"[A-Za-z]", value) or not re.search(r"[0-9]", value):
+        raise ValueError("Password must include at least one letter and one number")
+    return value
 
 
 class AdminRegisterRequest(BaseModel):
-    """Admin registration payload."""
+    """Admin creation payload (admin-only)."""
 
     name: str = Field(..., min_length=2, max_length=255)
     email: str
-    phone: str
+    phone: str = "9999999999"
     password: str = Field(..., min_length=8, max_length=128)
 
     @field_validator("name")
@@ -40,22 +50,86 @@ class AdminRegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def check_password(cls, v: str) -> str:
-        return validate_password_strength(v)
+        return validate_strong_password(v)
 
 
-class LabourRegisterRequest(AdminRegisterRequest):
-    """Labour registration payload."""
+class LabourRegisterRequest(BaseModel):
+    """User registration payload with password confirmation (always creates 'user')."""
+
+    name: str = Field(..., min_length=2, max_length=255)
+    email: str
+    phone: str = ""
+    password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, v: str) -> str:
+        return validate_non_empty_text(v, "Name")
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return validate_email_address(v)
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, v: str) -> str:
+        if not v or not v.strip():
+            return ""
+        return validate_phone_number(v)
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_strong_password(v)
+
+    @model_validator(mode="after")
+    def check_confirm(self) -> "LabourRegisterRequest":
+        if self.confirm_password is not None and self.password != self.confirm_password:
+            raise ValueError("Password and confirm password do not match")
+        return self
+
+
+class VerifyRegistrationOtpRequest(BaseModel):
+    """Verify email OTP to activate a newly registered user account."""
+
+    email: str
+    otp: str = Field(..., min_length=6, max_length=6)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return validate_email_address(v)
+
+    @field_validator("otp")
+    @classmethod
+    def check_otp(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned.isdigit() or len(cleaned) != 6:
+            raise ValueError("OTP must be a 6-digit numeric code")
+        return cleaned
+
+
+class ResendOtpRequest(BaseModel):
+    """Resend a 6-digit OTP after the 60-second cooldown."""
+
+    email: str
+    purpose: OtpPurposeLiteral = "register"
+    role: RoleLiteral = "user"
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return validate_email_address(v)
 
 
 class UnifiedLoginRequest(BaseModel):
     """Unified role-based login payload supporting email or phone identifier."""
 
-    identifier: str = Field(..., description="Email address (admin/labour) or phone number (labour)")
+    identifier: str = Field(..., description="Email address or phone number")
     password: str = Field(..., min_length=1, max_length=128)
-    role: RoleLiteral | None = Field(
-        default=None,
-        description="Optional explicit role ('admin' or 'labour'). Auto-detected if omitted.",
-    )
+    role: RoleLiteral | None = Field(default=None)
 
     @field_validator("identifier")
     @classmethod
@@ -64,7 +138,7 @@ class UnifiedLoginRequest(BaseModel):
 
 
 class AdminLoginRequest(BaseModel):
-    """Admin login payload (backwards-compatible)."""
+    """Admin login payload."""
 
     email: str
     password: str = Field(..., min_length=1, max_length=128)
@@ -76,7 +150,7 @@ class AdminLoginRequest(BaseModel):
 
 
 class LabourLoginRequest(BaseModel):
-    """Labour login payload (backwards-compatible)."""
+    """Labour/user login payload."""
 
     phone: str
     password: str = Field(..., min_length=1, max_length=128)
@@ -91,7 +165,7 @@ class ForgotPasswordRequest(BaseModel):
     """Request a password reset OTP."""
 
     email: str
-    role: RoleLiteral = "labour"
+    role: RoleLiteral = "user"
 
     @field_validator("email")
     @classmethod
@@ -103,7 +177,7 @@ class VerifyOtpRequest(BaseModel):
     """Verify a password reset OTP."""
 
     email: str
-    role: RoleLiteral
+    role: RoleLiteral = "user"
     otp: str = Field(..., min_length=6, max_length=6)
 
     @field_validator("email")
@@ -131,7 +205,7 @@ class ResetPasswordRequest(BaseModel):
     """Reset password using either a verified reset_token or a valid OTP."""
 
     email: str
-    role: RoleLiteral
+    role: RoleLiteral = "user"
     otp: str | None = Field(default=None, min_length=6, max_length=6)
     reset_token: str | None = None
     new_password: str = Field(..., min_length=8, max_length=128)
@@ -155,7 +229,7 @@ class ResetPasswordRequest(BaseModel):
     @field_validator("new_password", "confirm_password")
     @classmethod
     def check_passwords(cls, v: str) -> str:
-        return validate_password_strength(v)
+        return validate_strong_password(v)
 
     @model_validator(mode="after")
     def validate_reset_payload(self) -> "ResetPasswordRequest":
@@ -176,7 +250,7 @@ class ChangePasswordRequest(BaseModel):
     @field_validator("new_password", "confirm_password")
     @classmethod
     def check_passwords(cls, v: str) -> str:
-        return validate_password_strength(v)
+        return validate_strong_password(v)
 
     @model_validator(mode="after")
     def validate_match(self) -> "ChangePasswordRequest":

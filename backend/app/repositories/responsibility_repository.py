@@ -22,7 +22,7 @@ class ResponsibilityRepository:
     def list_all_with_labours() -> list[dict[str, Any]]:
         with get_cursor() as cursor:
             cursor.execute(
-                "SELECT l.id, l.name, l.email, l.phone, "
+                "SELECT l.id, l.name, l.email, l.phone, l.is_active, l.is_verified, "
                 "p.allowed_screens, p.updated_by "
                 "FROM labours l "
                 "LEFT JOIN user_screen_permissions p ON p.labour_email = l.email "

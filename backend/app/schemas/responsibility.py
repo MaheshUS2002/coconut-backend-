@@ -1,15 +1,16 @@
-"""Pydantic schemas for admin-managed user screen responsibilities."""
+"""Pydantic schemas for admin-managed user screen responsibilities and account status."""
 
 from pydantic import BaseModel, Field, field_validator
 
 
 VALID_SCREEN_KEYS = {
     "dashboard",
+    "assistant",
+    "profile",
     "my_work",
     "attendance",
     "salary",
     "advances",
-    "assistant",
     "labours",
     "work_assignments",
     "payments",
@@ -31,18 +32,20 @@ class ScreenDefinition(BaseModel):
 
 
 class UserResponsibilityItem(BaseModel):
-    """User with their assigned screen permissions."""
+    """User with their assigned screen permissions and account status."""
 
     id: int
     name: str
     email: str
     phone: str
+    is_active: bool = True
+    is_verified: bool = True
     allowed_screens: list[str]
     updated_by: str | None = None
 
 
 class UpdateUserResponsibilitiesRequest(BaseModel):
-    """Admin request to set allowed screens for a labour/user."""
+    """Admin request to set allowed screens for a user."""
 
     allowed_screens: list[str] = Field(..., min_length=1)
 
@@ -58,3 +61,9 @@ class UpdateUserResponsibilitiesRequest(BaseModel):
                 f"Invalid or admin-only screen keys: {', '.join(invalid)}"
             )
         return cleaned
+
+
+class UpdateUserStatusRequest(BaseModel):
+    """Admin request to activate or deactivate a user account."""
+
+    is_active: bool

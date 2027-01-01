@@ -1,4 +1,4 @@
-"""Admin-only routes for managing user screen responsibilities."""
+"""Admin-only routes for managing user screen responsibilities and account status."""
 
 from fastapi import APIRouter, Depends
 
@@ -6,6 +6,7 @@ from app.core.security import AuthenticatedUser, require_admin
 from app.schemas.responsibility import (
     ScreenDefinition,
     UpdateUserResponsibilitiesRequest,
+    UpdateUserStatusRequest,
     UserResponsibilityItem,
 )
 from app.services.responsibility_service import ResponsibilityService
@@ -40,4 +41,16 @@ def update_user_responsibilities(
         labour_id=labour_id,
         payload=payload,
         admin_email=current_admin.email,
+    )
+
+
+@router.patch("/users/{labour_id}/status", response_model=UserResponsibilityItem)
+def update_user_status(
+    labour_id: int,
+    payload: UpdateUserStatusRequest,
+) -> UserResponsibilityItem:
+    """Activate or deactivate a user account (Admin only)."""
+    return ResponsibilityService.update_user_status(
+        labour_id=labour_id,
+        is_active=payload.is_active,
     )

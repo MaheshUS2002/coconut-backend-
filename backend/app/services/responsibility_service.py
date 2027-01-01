@@ -14,6 +14,8 @@ from app.schemas.responsibility import (
 
 ADMIN_ALL_SCREENS: list[str] = [
     "dashboard",
+    "assistant",
+    "profile",
     "labours",
     "work_assignments",
     "attendance",
@@ -23,17 +25,13 @@ ADMIN_ALL_SCREENS: list[str] = [
     "vehicles",
     "coconut_updates",
     "reports",
-    "assistant",
     "responsibilities",
 ]
 
 DEFAULT_USER_SCREENS: list[str] = [
     "dashboard",
-    "my_work",
-    "attendance",
-    "salary",
-    "advances",
     "assistant",
+    "profile",
 ]
 
 SCREEN_CATALOG: list[ScreenDefinition] = [
@@ -41,6 +39,18 @@ SCREEN_CATALOG: list[ScreenDefinition] = [
         key="dashboard",
         label="Dashboard",
         description="Overview metrics and quick actions",
+        category="User",
+    ),
+    ScreenDefinition(
+        key="assistant",
+        label="AI Assistant",
+        description="Private Gemini AI assistant with search & HITL data entry",
+        category="User",
+    ),
+    ScreenDefinition(
+        key="profile",
+        label="Profile",
+        description="View and update your profile details",
         category="User",
     ),
     ScreenDefinition(
@@ -65,12 +75,6 @@ SCREEN_CATALOG: list[ScreenDefinition] = [
         key="advances",
         label="Advances",
         description="View or manage labour advances",
-        category="User",
-    ),
-    ScreenDefinition(
-        key="assistant",
-        label="AI Assistant",
-        description="Gemini AI assistant with search & HITL data entry",
         category="User",
     ),
     ScreenDefinition(
@@ -119,7 +123,7 @@ SCREEN_CATALOG: list[ScreenDefinition] = [
 
 
 class ResponsibilityService:
-    """Manages screen access permissions for admins and users."""
+    """Manages screen access permissions and account status for admins and users."""
 
     @staticmethod
     def get_screen_catalog() -> list[ScreenDefinition]:
@@ -158,6 +162,8 @@ class ResponsibilityService:
                     name=row["name"],
                     email=row["email"],
                     phone=row["phone"],
+                    is_active=bool(row.get("is_active", 1)),
+                    is_verified=bool(row.get("is_verified", 1)),
                     allowed_screens=screens,
                     updated_by=row.get("updated_by"),
                 )
@@ -172,7 +178,7 @@ class ResponsibilityService:
     ) -> UserResponsibilityItem:
         labour = LabourRepository.get_by_id(labour_id)
         if labour is None:
-            raise NotFoundError("Labour user not found")
+            raise NotFoundError("User not found")
 
         ResponsibilityRepository.upsert(
             labour_email=labour["email"],
@@ -184,6 +190,31 @@ class ResponsibilityService:
             name=labour["name"],
             email=labour["email"],
             phone=labour["phone"],
+            is_active=bool(labour.get("is_active", 1)),
+            is_verified=bool(labour.get("is_verified", 1)),
             allowed_screens=payload.allowed_screens,
             updated_by=admin_email,
+        )
+
+    @classmethod
+    def update_user_status(
+        cls,
+        labour_id: int,
+        is_active: bool,
+    ) -> UserResponsibilityItem:
+        updated = LabourRepository.set_active(labour_id, is_active)
+        if updated == 0:
+            raise NotFoundError("User not found")
+        labour = LabourRepository.get_by_id(labour_id)
+        assert labour is not None
+        screens = cls.get_allowed_screens_for_user("user", labour["email"])
+        return UserResponsibilityItem(
+            id=labour["id"],
+            name=labour["name"],
+            email=labour["email"],
+            phone=labour["phone"],
+            is_active=bool(labour.get("is_active", 1)),
+            is_verified=bool(labour.get("is_verified", 1)),
+            allowed_screens=screens,
+            updated_by=None,
         )

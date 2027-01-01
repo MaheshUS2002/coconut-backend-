@@ -11,7 +11,14 @@ from app.main import create_app
 
 @pytest.fixture
 def client():
-    with patch("app.main.initialize_database"):
+    with (
+        patch("app.main.initialize_database"),
+        patch("app.repositories.user_repository.RevokedTokenRepository.is_revoked", return_value=False),
+        patch(
+            "app.repositories.user_repository.LabourRepository.get_by_id",
+            return_value={"id": 2, "is_active": 1},
+        ),
+    ):
         app = create_app()
         with TestClient(app) as test_client:
             yield test_client
@@ -114,6 +121,12 @@ def test_assistant_hitl_approval_and_rejection_flow(
     with (
         patch("app.services.assistant_service.settings.GEMINI_API_KEY", "fake-gemini-key"),
         patch("app.services.assistant_service.ChatGoogleGenerativeAI", return_value=mock_llm),
+        patch("app.services.assistant_service.ChatRepository.create_thread"),
+        patch("app.services.assistant_service.ChatRepository.add_message"),
+        patch(
+            "app.services.assistant_service.ChatRepository.get_thread",
+            return_value={"thread_id": "t1", "user_id": 2, "user_role": "user"},
+        ),
         patch(
             "app.services.assistant_service.ResponsibilityService.get_allowed_screens_for_user",
             return_value=["dashboard", "attendance", "assistant"],

@@ -35,10 +35,11 @@ class LabourService:
                 phone=payload.phone,
                 password_hash=password_hash,
                 password_salt=password_salt,
-                password_plain=payload.password,
+                is_verified=1,
+                is_active=1,
             )
         except IntegrityError as exc:
-            raise ConflictError("A labour with this email already exists") from exc
+            raise ConflictError("A user with this email already exists") from exc
         return {"message": "Labour account created successfully"}
 
     @staticmethod
@@ -50,7 +51,8 @@ class LabourService:
                 "name": record["name"],
                 "email": record["email"],
                 "phone": record["phone"],
-                "password": record["password_plain"] or "Not available",
+                "is_verified": bool(record.get("is_verified", 1)),
+                "is_active": bool(record.get("is_active", 1)),
             }
             for record in records
         ]
@@ -64,7 +66,6 @@ class LabourService:
             phone=payload.phone,
             password_hash=password_hash,
             password_salt=password_salt,
-            password_plain=payload.password,
         )
         if updated == 0:
             raise NotFoundError("Labour not found")

@@ -1,6 +1,7 @@
-"""Repositories for admins, labours, and password reset tokens."""
+"""Repositories for admins, users/labours, OTP tokens, and revoked JWTs."""
 
 from datetime import datetime
+import sqlite3
 from typing import Any
 import pymysql
 
@@ -16,7 +17,7 @@ class AdminRepository:
         email: str,
         phone: str,
         password_hash: str,
-        password_salt: str,
+        password_salt: str = "",
     ) -> None:
         with get_cursor() as cursor:
             cursor.execute(
@@ -48,7 +49,7 @@ class AdminRepository:
             return cursor.fetchone()
 
     @staticmethod
-    def update_password(email: str, password_hash: str, password_salt: str) -> int:
+    def update_password(email: str, password_hash: str, password_salt: str = "") -> int:
         with get_cursor() as cursor:
             cursor.execute(
                 "UPDATE admins SET password_hash = %s, password_salt = %s WHERE email = %s",
@@ -58,7 +59,7 @@ class AdminRepository:
 
 
 class LabourRepository:
-    """SQL operations for the `labours` table."""
+    """SQL operations for the `labours` (user) table."""
 
     @staticmethod
     def create(
@@ -66,16 +67,18 @@ class LabourRepository:
         email: str,
         phone: str,
         password_hash: str,
-        password_salt: str,
-        password_plain: str,
+        password_salt: str = "",
+        is_verified: int = 0,
+        is_active: int = 1,
     ) -> None:
         with get_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO labours (name, email, phone, password_hash, password_salt, password_plain)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                INSERT INTO labours
+                (name, email, phone, password_hash, password_salt, password_plain, is_verified, is_active)
+                VALUES (%s, %s, %s, %s, %s, NULL, %s, %s)
                 """,
-                (name, email, phone, password_hash, password_salt, password_plain),
+                (name, email, phone, password_hash, password_salt, is_verified, is_active),
             )
 
     @staticmethod
@@ -83,7 +86,8 @@ class LabourRepository:
         with get_cursor() as cursor:
             cursor.execute(
                 "SELECT id, name, email, phone, password_hash, password_salt, "
-                "profile_picture, assigned_work FROM labours WHERE email = %s",
+                "profile_picture, assigned_work, is_verified, is_active "
+                "FROM labours WHERE email = %s",
                 (email,),
             )
             return cursor.fetchone()
@@ -93,7 +97,8 @@ class LabourRepository:
         with get_cursor() as cursor:
             cursor.execute(
                 "SELECT id, name, email, phone, password_hash, password_salt, "
-                "profile_picture, assigned_work FROM labours WHERE phone = %s",
+                "profile_picture, assigned_work, is_verified, is_active "
+                "FROM labours WHERE phone = %s",
                 (phone,),
             )
             return cursor.fetchone()
@@ -103,7 +108,8 @@ class LabourRepository:
         with get_cursor() as cursor:
             cursor.execute(
                 "SELECT id, name, email, phone, password_hash, password_salt, "
-                "profile_picture, assigned_work FROM labours WHERE id = %s",
+                "profile_picture, assigned_work, is_verified, is_active "
+                "FROM labours WHERE id = %s",
                 (labour_id,),
             )
             return cursor.fetchone()
@@ -112,9 +118,28 @@ class LabourRepository:
     def list_all() -> list[dict[str, Any]]:
         with get_cursor() as cursor:
             cursor.execute(
-                "SELECT id, name, email, phone, password_plain FROM labours ORDER BY id DESC"
+                "SELECT id, name, email, phone, is_verified, is_active "
+                "FROM labours ORDER BY id DESC"
             )
             return cursor.fetchall()
+
+    @staticmethod
+    def mark_verified(email: str) -> int:
+        with get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE labours SET is_verified = 1 WHERE email = %s",
+                (email,),
+            )
+            return cursor.rowcount
+
+    @staticmethod
+    def set_active(labour_id: int, is_active: bool) -> int:
+        with get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE labours SET is_active = %s WHERE id = %s",
+                (1 if is_active else 0, labour_id),
+            )
+            return cursor.rowcount
 
     @staticmethod
     def update_by_admin(
@@ -122,14 +147,13 @@ class LabourRepository:
         name: str,
         phone: str,
         password_hash: str,
-        password_salt: str,
-        password_plain: str,
+        password_salt: str = "",
     ) -> int:
         with get_cursor() as cursor:
             cursor.execute(
                 "UPDATE labours SET name = %s, phone = %s, password_hash = %s, "
-                "password_salt = %s, password_plain = %s WHERE id = %s",
-                (name, phone, password_hash, password_salt, password_plain, labour_id),
+                "password_salt = %s, password_plain = NULL WHERE id = %s",
+                (name, phone, password_hash, password_salt, labour_id),
             )
             return cursor.rowcount
 
@@ -155,14 +179,13 @@ class LabourRepository:
     def update_password(
         email: str,
         password_hash: str,
-        password_salt: str,
-        password_plain: str,
+        password_salt: str = "",
     ) -> int:
         with get_cursor() as cursor:
             cursor.execute(
-                "UPDATE labours SET password_hash = %s, password_salt = %s, password_plain = %s "
+                "UPDATE labours SET password_hash = %s, password_salt = %s, password_plain = NULL "
                 "WHERE email = %s",
-                (password_hash, password_salt, password_plain, email),
+                (password_hash, password_salt, email),
             )
             return cursor.rowcount
 
@@ -174,15 +197,15 @@ class LabourRepository:
 
 
 class PasswordResetRepository:
-    """SQL operations for the `password_reset_tokens` table."""
+    """SQL operations for `password_reset_tokens` (used for registration & reset OTPs)."""
 
     @staticmethod
-    def invalidate_active_tokens(email: str, role: str) -> None:
+    def invalidate_active_tokens(email: str, role: str, purpose: str = "reset") -> None:
         with get_cursor() as cursor:
             cursor.execute(
                 "UPDATE password_reset_tokens SET used = 1 "
-                "WHERE email = %s AND role = %s AND used = 0",
-                (email, role),
+                "WHERE email = %s AND role = %s AND purpose = %s AND used = 0",
+                (email, role, purpose),
             )
 
     @staticmethod
@@ -191,30 +214,49 @@ class PasswordResetRepository:
         role: str,
         otp_hash: str,
         expires_at: datetime,
+        purpose: str = "reset",
     ) -> None:
         with get_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO password_reset_tokens (email, role, otp_hash, expires_at, used)
-                VALUES (%s, %s, %s, %s, 0)
+                INSERT INTO password_reset_tokens (email, role, purpose, otp_hash, attempts, expires_at, used)
+                VALUES (%s, %s, %s, %s, 0, %s, 0)
                 """,
-                (email, role, otp_hash, expires_at.strftime("%Y-%m-%d %H:%M:%S")),
+                (email, role, purpose, otp_hash, expires_at.strftime("%Y-%m-%d %H:%M:%S")),
             )
 
     @staticmethod
-    def get_latest_valid_token(email: str, role: str) -> dict[str, Any] | None:
+    def get_latest_valid_token(
+        email: str,
+        role: str,
+        purpose: str = "reset",
+    ) -> dict[str, Any] | None:
         with get_cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, email, role, otp_hash, reset_token_hash, expires_at, used
+                SELECT id, email, role, purpose, otp_hash, reset_token_hash, attempts, expires_at, used, created_at
                 FROM password_reset_tokens
-                WHERE email = %s AND role = %s AND used = 0
+                WHERE email = %s AND role = %s AND purpose = %s AND used = 0
                 ORDER BY id DESC
                 LIMIT 1
                 """,
-                (email, role),
+                (email, role, purpose),
             )
             return cursor.fetchone()
+
+    @staticmethod
+    def increment_attempts(token_id: int) -> int:
+        with get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE password_reset_tokens SET attempts = attempts + 1 WHERE id = %s",
+                (token_id,),
+            )
+            cursor.execute(
+                "SELECT attempts FROM password_reset_tokens WHERE id = %s",
+                (token_id,),
+            )
+            row = cursor.fetchone()
+            return int(row["attempts"]) if row else 0
 
     @staticmethod
     def save_reset_token(token_id: int, reset_token_hash: str) -> None:
@@ -233,4 +275,22 @@ class PasswordResetRepository:
             )
 
 
-IntegrityError = pymysql.IntegrityError
+class RevokedTokenRepository:
+    """SQL operations for `revoked_tokens` (server-side logout)."""
+
+    @staticmethod
+    def revoke(jti: str, expires_at: datetime) -> None:
+        with get_cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO revoked_tokens (jti, expires_at) VALUES (%s, %s)",
+                (jti, expires_at.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+
+    @staticmethod
+    def is_revoked(jti: str) -> bool:
+        with get_cursor() as cursor:
+            cursor.execute("SELECT jti FROM revoked_tokens WHERE jti = %s", (jti,))
+            return cursor.fetchone() is not None
+
+
+IntegrityError = (pymysql.IntegrityError, sqlite3.IntegrityError)

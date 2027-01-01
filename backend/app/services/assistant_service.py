@@ -1,4 +1,4 @@
-"""LangChain + LangGraph + Gemini AI Assistant with Human-in-the-Loop (HITL) approval."""
+"""LangChain + LangGraph + Gemini AI Assistant with HITL approval and private per-user chats."""
 
 import json
 import operator
@@ -13,8 +13,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from app.core.config import settings
-from app.core.exceptions import BadRequestError
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.core.security import AuthenticatedUser
+from app.repositories.chat_repository import ChatRepository
 from app.schemas.assistant import AssistantResponse, PendingToolApproval
 from app.schemas.coconut import CoconutDailyUpdateRequest
 from app.schemas.farm import FarmRequest
@@ -119,9 +120,7 @@ def _build_user_tools(current_user: AuthenticatedUser, allowed_screens: set[str]
         work_type: str,
         status: str = "Present",
     ) -> str:
-        """Save attendance for the current user. Requires HITL approval before saving.
-        attendance_date: YYYY-MM-DD, work_type: 'Tree Climber' or 'Coconut Loader', status: Present/Absent/Half Day.
-        """
+        """Save attendance for the current user. Requires HITL approval before saving."""
         payload = LabourAttendanceRequest(
             email=current_user.email,
             attendance_date=attendance_date,
@@ -244,21 +243,18 @@ def _build_user_tools(current_user: AuthenticatedUser, allowed_screens: set[str]
     if is_admin or "labours" in allowed_screens:
         @tool
         def search_and_order_labours(query: str = "", sort_order: str = "desc") -> str:
-            """Search and order registered labours by name, email, or phone."""
+            """Search and order registered users by name, email, or phone."""
             records = LabourService.list_labours()
-            sanitized = [
-                {k: v for k, v in r.items() if k != "password"} for r in records
-            ]
             if query.strip():
                 q = query.strip().lower()
-                sanitized = [
+                records = [
                     r
-                    for r in sanitized
+                    for r in records
                     if q in str(r.get("name", "")).lower()
                     or q in str(r.get("email", "")).lower()
                     or q in str(r.get("phone", "")).lower()
                 ]
-            ordered = _sort_records(sanitized, "id", sort_order)[:30]
+            ordered = _sort_records(records, "id", sort_order)[:30]
             return json.dumps(ordered, default=str)
 
         tools.append(search_and_order_labours)
@@ -271,7 +267,7 @@ def _build_user_tools(current_user: AuthenticatedUser, allowed_screens: set[str]
             work_date: str,
             location: str = "",
         ) -> str:
-            """Assign work to a labour. Requires HITL approval before saving."""
+            """Assign work to a user. Requires HITL approval before saving."""
             payload = WorkAssignmentRequest(
                 email=labour_email,
                 work_type=work_type,  # type: ignore[arg-type]
@@ -292,7 +288,7 @@ def _build_user_tools(current_user: AuthenticatedUser, allowed_screens: set[str]
             status: str = "Paid",
             note: str = "",
         ) -> str:
-            """Save a labour salary transaction. Requires HITL approval before saving."""
+            """Save a salary transaction. Requires HITL approval before saving."""
             payload = LabourSalaryRequest(
                 email=labour_email,
                 amount=amount,
@@ -314,7 +310,7 @@ def _build_user_tools(current_user: AuthenticatedUser, allowed_screens: set[str]
             advance_time: str = "09:00",
             note: str = "",
         ) -> str:
-            """Save a labour advance record. Requires HITL approval before saving."""
+            """Save an advance record. Requires HITL approval before saving."""
             target_email = labour_email if is_admin else current_user.email
             payload = LabourAdvanceRequest(
                 email=target_email,
@@ -330,7 +326,7 @@ def _build_user_tools(current_user: AuthenticatedUser, allowed_screens: set[str]
     if is_admin or "reports" in allowed_screens:
         @tool
         def get_plantation_summary_report() -> str:
-            """Fetch the plantation summary report (labours, farms, attendance, payments)."""
+            """Fetch the plantation summary report."""
             return ReportService.get_admin_reports().model_dump_json()
 
         tools.append(get_plantation_summary_report)
@@ -476,14 +472,65 @@ def _format_graph_result(result: dict[str, Any], thread_id: str) -> AssistantRes
 
 
 class AssistantService:
-    """Coordinates user-scoped LangGraph assistant execution and HITL approvals."""
+    """Coordinates private user-scoped LangGraph assistant execution and HITL approvals."""
 
     @staticmethod
+    def _owner_role(role: str) -> str:
+        return "admin" if role == "admin" else "user"
+
+    @classmethod
+    def _assert_thread_ownership(
+        cls,
+        thread_id: str,
+        current_user: AuthenticatedUser,
+    ) -> dict[str, Any]:
+        thread = ChatRepository.get_thread(thread_id)
+        if thread is None:
+            raise NotFoundError("Chat thread not found")
+        owner_role = cls._owner_role(current_user.role)
+        if int(thread["user_id"]) != current_user.id or thread["user_role"] != owner_role:
+            raise ForbiddenError("You do not have permission to access this chat thread")
+        return thread
+
+    @classmethod
+    def list_threads(cls, current_user: AuthenticatedUser) -> list[dict[str, Any]]:
+        return ChatRepository.list_threads_for_user(
+            current_user.id, cls._owner_role(current_user.role)
+        )
+
+    @classmethod
+    def get_thread_messages(
+        cls,
+        current_user: AuthenticatedUser,
+        thread_id: str,
+    ) -> list[dict[str, Any]]:
+        cls._assert_thread_ownership(thread_id, current_user)
+        return ChatRepository.list_messages(thread_id)
+
+    @classmethod
     def chat(
+        cls,
         current_user: AuthenticatedUser,
         message: str,
         thread_id: str | None = None,
     ) -> AssistantResponse:
+        owner_role = cls._owner_role(current_user.role)
+        if thread_id:
+            existing = ChatRepository.get_thread(thread_id)
+            if existing is not None:
+                cls._assert_thread_ownership(thread_id, current_user)
+                resolved_thread_id = thread_id
+            else:
+                raise NotFoundError("Chat thread not found")
+        else:
+            resolved_thread_id = f"{owner_role}-{current_user.id}-{uuid.uuid4().hex[:12]}"
+            ChatRepository.create_thread(
+                thread_id=resolved_thread_id,
+                user_id=current_user.id,
+                user_role=owner_role,
+                title=message.strip()[:60] or "New Chat",
+            )
+
         allowed_screens = set(
             ResponsibilityService.get_allowed_screens_for_user(
                 current_user.role, current_user.email
@@ -491,13 +538,11 @@ class AssistantService:
         )
         tools = _build_user_tools(current_user, allowed_screens)
         graph = _build_hitl_graph(tools)
-
-        resolved_thread_id = thread_id or f"{current_user.role}-{current_user.id}-{uuid.uuid4().hex[:12]}"
         config = {"configurable": {"thread_id": resolved_thread_id}}
 
         system_prompt = (
             "You are the Monkey Coconut Plantation Management AI Assistant. "
-            f"Current user: {current_user.name} ({current_user.email}), role={current_user.role}. "
+            f"Current user: {current_user.name} ({current_user.email}), role={owner_role}. "
             f"Allowed screens: {sorted(allowed_screens)}. "
             "Use the provided search/order tools to answer queries accurately, and use save tools "
             "when the user asks to record or enter data (write tools pause for human approval)."
@@ -509,16 +554,21 @@ class AssistantService:
             input_messages.append(SystemMessage(content=system_prompt))
         input_messages.append(HumanMessage(content=message))
 
+        ChatRepository.add_message(resolved_thread_id, "user", message)
         result = graph.invoke({"messages": input_messages}, config=config)
-        return _format_graph_result(result, resolved_thread_id)
+        formatted = _format_graph_result(result, resolved_thread_id)
+        ChatRepository.add_message(resolved_thread_id, "assistant", formatted.reply)
+        return formatted
 
-    @staticmethod
+    @classmethod
     def approve(
+        cls,
         current_user: AuthenticatedUser,
         thread_id: str,
         approved: bool,
         reason: str = "",
     ) -> AssistantResponse:
+        cls._assert_thread_ownership(thread_id, current_user)
         allowed_screens = set(
             ResponsibilityService.get_allowed_screens_for_user(
                 current_user.role, current_user.email
@@ -532,4 +582,6 @@ class AssistantService:
             Command(resume={"approved": approved, "reason": reason}),
             config=config,
         )
-        return _format_graph_result(result, thread_id)
+        formatted = _format_graph_result(result, thread_id)
+        ChatRepository.add_message(thread_id, "assistant", formatted.reply)
+        return formatted

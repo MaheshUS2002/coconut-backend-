@@ -73,6 +73,25 @@ class EmailService:
         return {"message": "Email sent successfully", "recipient": recipient}
 
     @classmethod
+    def send_registration_otp(
+        cls,
+        recipient: str,
+        otp: str,
+        expire_minutes: int,
+    ) -> None:
+        cls.send_email(
+            recipient=recipient,
+            subject="Verify Your Account - Monkey Coconut Management",
+            body=(
+                f"Hello,\n\n"
+                f"Thank you for registering with Monkey Coconut Management.\n"
+                f"Your email verification OTP is: {otp}\n\n"
+                f"This OTP expires in {expire_minutes} minutes.\n\n"
+                f"Monkey Coconut Management Team"
+            ),
+        )
+
+    @classmethod
     def send_password_reset_otp(
         cls,
         recipient: str,
